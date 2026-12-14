@@ -23,12 +23,12 @@ jobs:
       - name: Assemble static app only
         run: |
           mkdir -p _site
-          for asset in index.html style.css app.mjs core.mjs storage.mjs demo.mjs .nojekyll; do
+          for asset in index.html style.css app.mjs core.mjs storage.mjs demo.mjs github.mjs .nojekyll; do
             test -f "$SITE_DIR/$asset"
             test ! -L "$SITE_DIR/$asset"
             cp "$SITE_DIR/$asset" "_site/$asset"
           done
-          test "$(find _site -type f | wc -l)" -eq 7
+          test "$(find _site -type f | wc -l)" -eq 8
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site

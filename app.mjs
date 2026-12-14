@@ -1,7 +1,9 @@
 import {parseCSV, mergeRecords, view} from "./core.mjs";
-import {readLedger, importRecords, hashIdentity} from "./storage.mjs";
+import {hashIdentity} from "./storage.mjs";
+import {createGitHubSession} from "./github.mjs";
 import {samples} from "./demo.mjs";
-let bank="total", current=null, demo=false, records=[], busy=false;
+let bank="total", current=null, demo=false, records=[], personalRecords=[], busy=false;
+let session=null, authenticated=false, operation=0;
 const el=id=>document.getElementById(id);
 const usd=cents=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100);
 const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n;};
@@ -95,29 +97,32 @@ function reports(items){
   }
 }
 function loadView(){
+  if(!authenticated)return;
   try{render(view(records,bank,el("window").value));}
   catch(error){el("status").textContent=error.message;}
 }
 function mode(){
-  el("mode").textContent=demo?"SYNTHETIC DEMO":"BROWSER LEDGER";
-  el("show-demo").textContent=demo?"Return to saved ledger":"Try synthetic demo";
-  el("storage-status").textContent=demo?"Demo records exist in memory only. Your saved ledger is unchanged.":"Imports are stored on this browser and origin. Clearing site data removes them. Keep your original CSVs.";
+  el("mode").textContent=demo?"SYNTHETIC DEMO":"PRIVATE GITHUB LEDGER";
+  el("show-demo").textContent=demo?"Return to private ledger":"Try synthetic demo";
+  el("storage-status").textContent=demo?"Synthetic demo only. Your private records are unchanged.":"Session only. The access key and records are not saved to browser storage. Sign-out, reload or leaving this page clears the session.";
 }
 function setBusy(value){
   busy=value;
-  ["choose-folder","choose-files","show-demo","folder-input","files-input"].forEach(id=>el(id).disabled=value);
+  ["choose-folder","choose-files","show-demo","folder-input","files-input","github-refresh"].forEach(id=>el(id).disabled=value);
 }
 function options(){
   return {bank:el("bank-override").value,account:el("account-override").value,
     accountType:el("type-override").value,institution:el("institution-override").value,sign:el("sign-override").value};
 }
 async function importSelection(files){
-  if(busy)return;
+  if(busy||!authenticated)return;
+  const op=operation;
+  const active=()=>authenticated&&op===operation;
   const csvs=[...files].filter(f=>/\.csv$/i.test(f.name)).sort((a,b)=>(a.webkitRelativePath||a.name).localeCompare(b.webkitRelativePath||b.name));
   if(!csvs.length){el("import-status").textContent="No CSV files found in this selection.";return;}
   setBusy(true);const results=[];let added=0,skipped=0;
   try{
-    records=await readLedger();demo=false;mode();
+    records=personalRecords;demo=false;mode();
     const overrides=options();
     for(let i=0;i<csvs.length;i++){
       const file=csvs[i],path=file.webkitRelativePath||file.name;
@@ -125,18 +130,21 @@ async function importSelection(files){
       try{
         if(file.size>20_000_000)throw Error("Choose CSV files smaller than 20 MB");
         const text=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+        if(!active())return;
         const parsed=await parseCSV(text,path,overrides,hashIdentity);
-        const result=await importRecords(parsed.records);
-        records=result.records;added+=result.inserted;skipped+=result.skipped;
+        if(!active())return;
+        const result=mergeRecords(records,parsed.records);
+        records=result.records;personalRecords=records;added+=result.inserted;skipped+=result.skipped;
         results.push({...parsed.report,status:"ok",inserted:result.inserted,skipped:result.skipped});
       }catch(error){
         results.push({file:path,status:"error",message:error instanceof TypeError?"Unsupported file encoding; use UTF-8 CSV.":error.message});
       }
     }
+    if(!active())return;
     reports(results);loadView();
     el("import-status").textContent=added+" added · "+skipped+" existing · "+results.filter(r=>r.status==="error").length+" files need attention. Reports are under Extra.";
-  }catch(error){el("import-status").textContent=error.message;}
-  finally{setBusy(false);el("folder-input").value="";el("files-input").value="";}
+  }catch(error){if(active())el("import-status").textContent=error.message;}
+  finally{if(active()){setBusy(false);el("folder-input").value="";el("files-input").value="";}}
 }
 const tabs=[...document.querySelectorAll("[data-bank]")];
 function selectBank(button){
@@ -157,17 +165,61 @@ el("choose-files").onclick=()=>el("files-input").click();
 el("folder-input").onchange=()=>importSelection(el("folder-input").files);
 el("files-input").onchange=()=>importSelection(el("files-input").files);
 el("show-demo").onclick=async()=>{
-  if(busy)return;setBusy(true);
+  if(busy||!authenticated)return;setBusy(true);const op=operation;
   try{
-    if(demo){records=await readLedger();demo=false;}
+    if(demo){records=personalRecords;demo=false;}
     else{
       let synthetic=[];
       for(const sample of samples){const parsed=await parseCSV(sample.text,sample.path,{},hashIdentity);synthetic=mergeRecords(synthetic,parsed.records).records;}
+      if(op!==operation||!authenticated)return;
       records=synthetic;demo=true;el("window").value="all";
     }
     el("import-status").textContent="";mode();loadView();
-  }catch(error){el("import-status").textContent=error.message;}finally{setBusy(false);}
+  }catch(error){if(op===operation)el("import-status").textContent=error.message;}finally{if(op===operation)setBusy(false);}
 };
-setBusy(true);
-readLedger().then(saved=>{records=saved;mode();reports([]);loadView();setBusy(false);})
-  .catch(error=>{el("status").textContent=error.message;el("storage-status").textContent="Storage could not open. Imports are disabled until site storage is available.";});
+function disconnect(message="Signed out. Your session data has been cleared."){
+  operation++;session?.close();session=null;authenticated=false;
+  records=[];personalRecords=[];current=null;demo=false;
+  el("private-workspace").hidden=true;el("auth-panel").hidden=false;
+  el("github-token").value="";el("github-token").disabled=false;
+  el("github-connect").disabled=false;el("github-cancel").hidden=true;
+  el("auth-status").textContent=message;el("github-identity").textContent="";
+  el("search").value="";el("reports").replaceChildren();el("extra").open=false;
+  el("import-status").textContent="";
+  render(view([],bank,el("window").value));el("count").textContent="";
+  el("mode").textContent="PRIVATE LEDGER";setBusy(false);
+}
+async function syncPrivate(client){
+  const op=++operation;setBusy(true);
+  el("github-connect").disabled=true;el("github-token").disabled=true;el("github-cancel").hidden=false;
+  el("auth-panel").hidden=false;el("private-workspace").hidden=true;
+  records=[];personalRecords=[];current=null;demo=false;
+  render(view([],bank,el("window").value));
+  el("auth-status").textContent="Verifying your GitHub account and private repository…";
+  try{
+    const result=await client.load({hash:hashIdentity,onProgress:(i,total)=>{
+      if(op===operation)el("auth-status").textContent="Reading private CSV "+i+" of "+total+" directly from GitHub…";
+    }});
+    if(op!==operation)return;
+    records=result.records;personalRecords=records;authenticated=true;
+    el("auth-panel").hidden=true;el("private-workspace").hidden=false;
+    el("github-identity").textContent="Connected as "+result.identity.login+" · private money-app-web";
+    reports(result.reports);mode();loadView();
+    el("import-status").textContent=result.complete
+      ?result.reports.length+" private CSV files loaded. Additional local files remain session-only."
+      :"Some private files need attention. Totals may be incomplete; review reports under Extra.";
+  }catch(error){if(op===operation)disconnect(error.message);}
+  finally{
+    if(op===operation){setBusy(false);el("github-connect").disabled=false;el("github-token").disabled=false;el("github-cancel").hidden=true;}
+  }
+}
+el("github-form").onsubmit=async event=>{
+  event.preventDefault();let key=el("github-token").value;disconnect("");
+  try{session=createGitHubSession(key);key="";await syncPrivate(session);}
+  catch(error){key="";disconnect(error.message);}
+};
+el("github-refresh").onclick=()=>{if(session&&!busy)syncPrivate(session);};
+el("github-signout").onclick=()=>disconnect();
+el("github-cancel").onclick=()=>disconnect("Connection cancelled.");
+window.addEventListener("pagehide",()=>disconnect(""));
+disconnect("");
