@@ -1,6 +1,6 @@
 import {parseCSV, mergeRecords, view} from "./core.mjs";
 import {hashIdentity} from "./storage.mjs";
-import {createGitHubSession} from "./github.mjs";
+import {createGitHubSession} from "./github.mjs?v=private1";
 import {samples} from "./demo.mjs";
 let bank="total", current=null, demo=false, records=[], personalRecords=[], busy=false;
 let session=null, authenticated=false, operation=0;
