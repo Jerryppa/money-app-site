@@ -1,5 +1,7 @@
 # Money App
 
+**Live app — https://jerryppa.github.io/money-app-site/**
+
 A browser-only personal spending dashboard for GitHub Pages.
 Choose local CSV files or a bank folder to see spending across Total, BofA and Chase.
 Parsing, deduplication, charts, payee rankings and IndexedDB storage run in your browser.
