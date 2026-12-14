@@ -1,0 +1,48 @@
+# Publish application assets only. Private financial data must never enter the artifact.
+name: Publish browser ledger
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  SITE_DIR: .
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/configure-pages@v5
+      - name: Assemble static app only
+        run: |
+          mkdir -p _site
+          for asset in index.html style.css app.mjs core.mjs storage.mjs demo.mjs .nojekyll; do
+            test -f "$SITE_DIR/$asset"
+            test ! -L "$SITE_DIR/$asset"
+            cp "$SITE_DIR/$asset" "_site/$asset"
+          done
+          test "$(find _site -type f | wc -l)" -eq 7
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4
